@@ -4,8 +4,12 @@
   "private": true,
   "description": "AI-powered interview practice with Gemini",
   "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@langchain/core": "^1.1.15",
