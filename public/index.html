@@ -4,12 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>InterviewCoach</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Fraunces:wght@500;700&family=Space+Grotesk:wght@400;500;600&display=swap"
+    />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <div class="glow"></div>
+    <div class="glow" aria-hidden="true"></div>
     <header class="hero">
-      <div class="brand">InterviewCoach</div>
+      <p class="brand">InterviewCoach</p>
       <h1>Practice interviews that feel real, not rehearsed.</h1>
       <p>
         Feed the job description, choose behavioral or technical mode, and get a
@@ -18,24 +24,40 @@
     </header>
 
     <main class="grid">
-      <section class="panel setup" data-reveal>
-        <h2>Session setup</h2>
+      <section class="panel setup" aria-labelledby="setupTitle" data-reveal>
+        <h2 id="setupTitle">Session setup</h2>
         <label class="field">
           <span>Job description</span>
           <textarea
             id="jobDescription"
             placeholder="Paste the job description or role summary..."
             rows="7"
+            maxlength="6000"
+            aria-describedby="jobDescriptionCount"
           ></textarea>
+          <small
+            class="counter"
+            id="jobDescriptionCount"
+            data-count-for="jobDescription"
+            aria-hidden="true"
+          ></small>
         </label>
 
         <label class="field">
-          <span>Resume</span>
+          <span>Resume <small>(optional)</small></span>
           <textarea
             id="resume"
             placeholder="Paste your resume or key bullet points..."
             rows="6"
+            maxlength="6000"
+            aria-describedby="resumeCount"
           ></textarea>
+          <small
+            class="counter"
+            id="resumeCount"
+            data-count-for="resume"
+            aria-hidden="true"
+          ></small>
         </label>
 
         <div class="field-row">
@@ -44,6 +66,7 @@
             <input
               id="targetRole"
               type="text"
+              maxlength="120"
               placeholder="Product Manager, Backend Engineer, Designer..."
             />
           </label>
@@ -59,15 +82,35 @@
         </div>
 
         <div class="field">
-          <span>Interview mode</span>
-          <div class="toggle-group" role="radiogroup" aria-label="Interview mode">
-            <button type="button" class="toggle active" data-mode="behavioral">
+          <span id="modeLabel">Interview mode</span>
+          <div class="toggle-group" id="modeGroup" role="radiogroup" aria-labelledby="modeLabel">
+            <button
+              type="button"
+              class="toggle active"
+              role="radio"
+              aria-checked="true"
+              data-mode="behavioral"
+            >
               Behavioral
             </button>
-            <button type="button" class="toggle" data-mode="technical">
+            <button
+              type="button"
+              class="toggle"
+              role="radio"
+              aria-checked="false"
+              tabindex="-1"
+              data-mode="technical"
+            >
               Technical
             </button>
-            <button type="button" class="toggle" data-mode="both">
+            <button
+              type="button"
+              class="toggle"
+              role="radio"
+              aria-checked="false"
+              tabindex="-1"
+              data-mode="both"
+            >
               Both
             </button>
           </div>
@@ -78,53 +121,83 @@
           <input
             id="focusAreas"
             type="text"
+            maxlength="500"
             placeholder="Leadership, system design, stakeholder management"
           />
         </label>
 
         <label class="field">
-          <span>Questions per session</span>
-          <input id="questionCount" type="number" min="1" max="10" value="5" />
+          <span>Questions per session (1-10)</span>
+          <input
+            id="questionCount"
+            type="number"
+            inputmode="numeric"
+            min="1"
+            max="10"
+            step="1"
+            value="5"
+          />
         </label>
 
         <div class="actions">
-          <button id="startSession" class="primary">Start session</button>
-          <button id="resetSession" class="ghost">Reset</button>
+          <button id="startSession" type="button" class="primary">Start session</button>
+          <button id="resetSession" type="button" class="ghost">Reset</button>
         </div>
 
-        <div class="status" id="sessionStatus">
+        <div class="status" id="sessionStatus" role="status" aria-live="polite">
           Waiting for setup.
         </div>
       </section>
 
-      <section class="panel chat" data-reveal>
+      <section class="panel chat" aria-labelledby="chatTitle" data-reveal>
         <div class="chat-header">
           <div>
-            <h2>Interview room</h2>
+            <h2 id="chatTitle">Interview room</h2>
             <p id="modelStatus">Model: --</p>
           </div>
-          <button id="endSession" class="ghost">End</button>
+          <button id="endSession" type="button" class="ghost" disabled>End</button>
         </div>
 
-        <div class="chat-log" id="chatLog">
-          <div class="message system">
-            Add your job description to begin.
-          </div>
+        <div
+          class="chat-log"
+          id="chatLog"
+          role="log"
+          aria-live="polite"
+          aria-label="Interview conversation"
+          tabindex="0"
+        >
+          <div class="message system">Add your job description to begin.</div>
         </div>
+
+        <p class="typing" id="typingIndicator" aria-hidden="true" hidden>
+          Interviewer is thinking<span class="dots"></span>
+        </p>
 
         <div class="composer">
-          <textarea
-            id="userAnswer"
-            placeholder="Type your answer here..."
-            rows="3"
-          ></textarea>
-          <button id="sendAnswer" class="primary">Send</button>
+          <div class="composer-input">
+            <label class="sr-only" for="userAnswer">Your answer</label>
+            <textarea
+              id="userAnswer"
+              placeholder="Type your answer here..."
+              rows="3"
+              maxlength="4000"
+              aria-describedby="answerHint"
+            ></textarea>
+            <div class="composer-meta">
+              <small id="answerHint">Enter to send, Shift+Enter for a new line.</small>
+              <small class="counter" data-count-for="userAnswer"></small>
+            </div>
+          </div>
+          <div class="composer-actions">
+            <button id="retryRequest" type="button" class="ghost" hidden>Retry</button>
+            <button id="sendAnswer" type="button" class="primary" disabled>Send</button>
+          </div>
         </div>
       </section>
     </main>
 
-    <section class="panel how" data-reveal>
-      <h2>How it works</h2>
+    <section class="panel how" aria-labelledby="howTitle" data-reveal>
+      <h2 id="howTitle">How it works</h2>
       <div class="how-grid">
         <div>
           <h3>LLM</h3>
@@ -151,25 +224,30 @@
       </div>
     </section>
 
-    <div class="modal" id="keyModal" aria-hidden="true">
-      <div class="modal-card" role="dialog" aria-modal="true">
-        <h2>Enter Gemini API key</h2>
+    <dialog class="modal" id="keyModal" aria-labelledby="keyModalTitle">
+      <form class="modal-card" id="keyForm" novalidate>
+        <h2 id="keyModalTitle">Add the Gemini API key</h2>
         <p>
-          Your key is stored in memory for this session and used to call Gemini.
+          The key is held in server memory only and is used to call Gemini.
+          Saving it requires the server's admin key (<code>API_ADMIN_KEY</code>).
         </p>
-        <input
-          id="apiKeyInput"
-          type="password"
-          placeholder="AIza..."
-          autocomplete="off"
-        />
+        <label class="field">
+          <span>Admin key</span>
+          <input id="adminKeyInput" type="password" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Gemini API key</span>
+          <input id="apiKeyInput" type="password" placeholder="AIza..." autocomplete="off" />
+        </label>
         <div class="actions">
-          <button id="saveKey" class="primary">Save key</button>
+          <button id="saveKey" type="submit" class="primary">Save key</button>
+          <button id="cancelKey" type="button" class="ghost">Not now</button>
         </div>
-        <div class="status" id="keyStatus"></div>
-      </div>
-    </div>
+        <div class="status" id="keyStatus" role="status" aria-live="polite"></div>
+      </form>
+    </dialog>
 
+    <script src="lib.js"></script>
     <script src="app.js"></script>
   </body>
 </html>
