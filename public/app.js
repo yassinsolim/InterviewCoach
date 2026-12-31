@@ -1,458 +1,582 @@
-const jobDescriptionInput = document.getElementById("jobDescription");
-const resumeInput = document.getElementById("resume");
-const targetRoleInput = document.getElementById("targetRole");
-const experienceLevelSelect = document.getElementById("experienceLevel");
-const focusAreasInput = document.getElementById("focusAreas");
-const questionCountInput = document.getElementById("questionCount");
-const startSessionButton = document.getElementById("startSession");
-const resetSessionButton = document.getElementById("resetSession");
-const sessionStatus = document.getElementById("sessionStatus");
-const chatLog = document.getElementById("chatLog");
-const userAnswerInput = document.getElementById("userAnswer");
-const sendAnswerButton = document.getElementById("sendAnswer");
-const endSessionButton = document.getElementById("endSession");
-const modelStatus = document.getElementById("modelStatus");
+(function () {
+  "use strict";
 
-const keyModal = document.getElementById("keyModal");
-const apiKeyInput = document.getElementById("apiKeyInput");
-const saveKeyButton = document.getElementById("saveKey");
-const keyStatus = document.getElementById("keyStatus");
+  const lib = window.InterviewCoachLib;
+  const { LIMITS } = lib;
+  const byId = (id) => document.getElementById(id);
 
-const modeButtons = Array.from(document.querySelectorAll(".toggle"));
+  const jobDescriptionInput = byId("jobDescription");
+  const resumeInput = byId("resume");
+  const targetRoleInput = byId("targetRole");
+  const experienceLevelSelect = byId("experienceLevel");
+  const focusAreasInput = byId("focusAreas");
+  const questionCountInput = byId("questionCount");
+  const startSessionButton = byId("startSession");
+  const resetSessionButton = byId("resetSession");
+  const sessionStatus = byId("sessionStatus");
+  const chatLog = byId("chatLog");
+  const typingIndicator = byId("typingIndicator");
+  const userAnswerInput = byId("userAnswer");
+  const sendAnswerButton = byId("sendAnswer");
+  const retryButton = byId("retryRequest");
+  const endSessionButton = byId("endSession");
+  const modelStatus = byId("modelStatus");
 
-const STORAGE_KEY = "interviewCoachState";
-const MAX_UI_MESSAGES = 60;
+  const keyModal = byId("keyModal");
+  const keyForm = byId("keyForm");
+  const adminKeyInput = byId("adminKeyInput");
+  const apiKeyInput = byId("apiKeyInput");
+  const saveKeyButton = byId("saveKey");
+  const cancelKeyButton = byId("cancelKey");
+  const keyStatus = byId("keyStatus");
 
-const session = {
-  active: false,
-  asked: 0,
-  maxQuestions: 5,
-  mode: "behavioral",
-  jobDescription: "",
-  resume: "",
-  targetRole: "",
-  experienceLevel: "Senior",
-  focusAreas: [],
-  history: [],
-};
+  const modeButtons = Array.from(document.querySelectorAll(".toggle"));
+  const counters = Array.from(document.querySelectorAll("[data-count-for]"));
 
-let busy = false;
-let hasKey = false;
-let uiMessages = [];
+  const STORAGE_KEY = "interviewCoachState";
+  const REQUEST_TIMEOUT_MS = 45000;
+  const WELCOME_MESSAGE = "Add your job description to begin.";
+  const SPEAKERS = { user: "You: ", assistant: "Interviewer: ", system: "Notice: " };
+  const INLINE_TAGS = { strong: "strong", em: "em", code: "code" };
 
-function setBusy(state) {
-  busy = state;
-  sendAnswerButton.disabled = state || !session.active;
-  startSessionButton.disabled = state;
-}
+  let session = lib.createSession();
+  let selectedMode = lib.MODES[0];
+  let uiMessages = [];
+  let hasKey = false;
+  let canSetKey = false;
+  // AbortController of the interview request in flight; null when idle.
+  let activeRequest = null;
+  // One-off hint (validation, configuration) shown instead of the session status.
+  let notice = "";
 
-function setStatus(message) {
-  sessionStatus.textContent = message;
-  persistState();
-}
+  function persistState() {
+    const payload = {
+      draft: {
+        jobDescription: jobDescriptionInput.value,
+        resume: resumeInput.value,
+        answerDraft: userAnswerInput.value,
+        targetRole: targetRoleInput.value,
+        experienceLevel: experienceLevelSelect.value,
+        focusAreas: focusAreasInput.value,
+        questionCount: questionCountInput.value,
+        mode: selectedMode,
+      },
+      session,
+      ui: { messages: uiMessages },
+    };
 
-function setKeyStatus(message, isError) {
-  keyStatus.textContent = message;
-  keyStatus.style.color = isError ? "#b3422c" : "";
-}
-
-function safeParseJSON(value) {
-  try {
-    return JSON.parse(value);
-  } catch (error) {
-    return null;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch (error) {
+      // Ignore storage failures (private mode, quota, etc.).
+    }
   }
-}
 
-function persistState() {
-  const payload = {
-    draft: {
-      jobDescription: jobDescriptionInput.value,
+  /** Syncs every control with the current state. Call after any state change. */
+  function render() {
+    const busy = activeRequest !== null;
+    const failed = session.active && Boolean(session.pending) && !busy;
+
+    sessionStatus.textContent = notice || lib.describeStatus(session, busy);
+    startSessionButton.disabled = busy;
+    sendAnswerButton.disabled = !lib.canAnswer(session);
+    endSessionButton.disabled = !session.active;
+    retryButton.hidden = !failed;
+    typingIndicator.hidden = !busy;
+    chatLog.setAttribute("aria-busy", String(busy));
+    persistState();
+  }
+
+  function updateCounters() {
+    counters.forEach((counter) => {
+      const field = byId(counter.dataset.countFor);
+      const max = Number(field.getAttribute("maxlength"));
+      counter.textContent = lib.formatCount(field.value.length, max);
+      counter.classList.toggle("at-limit", field.value.length >= max);
+    });
+  }
+
+  function appendInline(parent, nodes) {
+    nodes.forEach((node) => {
+      if (node.type === "text") {
+        parent.appendChild(document.createTextNode(node.text));
+        return;
+      }
+      const element = document.createElement(INLINE_TAGS[node.type]);
+      element.textContent = node.text;
+      parent.appendChild(element);
+    });
+  }
+
+  /** Renders model output as formatted text without ever parsing it as HTML. */
+  function appendFeedback(parent, content) {
+    lib.parseFeedback(content).forEach((block) => {
+      if (block.type === "p") {
+        const paragraph = document.createElement("p");
+        appendInline(paragraph, block.children);
+        parent.appendChild(paragraph);
+        return;
+      }
+      const list = document.createElement(block.type === "ol" ? "ol" : "ul");
+      if (block.type === "ol" && block.start !== 1) {
+        list.setAttribute("start", String(block.start));
+      }
+      block.items.forEach((item) => {
+        const listItem = document.createElement("li");
+        appendInline(listItem, item);
+        list.appendChild(listItem);
+      });
+      parent.appendChild(list);
+    });
+  }
+
+  function renderMessage(role, content) {
+    const message = document.createElement("div");
+    message.className = `message ${role}`;
+
+    const speaker = document.createElement("span");
+    speaker.className = "sr-only";
+    speaker.textContent = SPEAKERS[role];
+    message.appendChild(speaker);
+
+    if (role === "assistant") {
+      appendFeedback(message, content);
+    } else {
+      message.appendChild(document.createTextNode(content));
+    }
+
+    chatLog.appendChild(message);
+    while (chatLog.children.length > LIMITS.uiMessages) {
+      chatLog.removeChild(chatLog.firstElementChild);
+    }
+    chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
+  function addMessage(role, content) {
+    uiMessages.push({ role, content });
+    if (uiMessages.length > LIMITS.uiMessages) {
+      uiMessages = uiMessages.slice(-LIMITS.uiMessages);
+    }
+    renderMessage(role, content);
+  }
+
+  function clearChat() {
+    chatLog.replaceChildren();
+    uiMessages = [];
+  }
+
+  function setMode(mode) {
+    selectedMode = mode;
+    modeButtons.forEach((button) => {
+      const selected = button.dataset.mode === mode;
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-checked", String(selected));
+      button.setAttribute("tabindex", selected ? "0" : "-1");
+    });
+  }
+
+  function restoreState() {
+    let state = null;
+    try {
+      state = lib.sanitizeStoredState(JSON.parse(localStorage.getItem(STORAGE_KEY)));
+    } catch (error) {
+      return false;
+    }
+    if (!state) return false;
+
+    jobDescriptionInput.value = state.draft.jobDescription;
+    resumeInput.value = state.draft.resume;
+    userAnswerInput.value = state.draft.answerDraft;
+    targetRoleInput.value = state.draft.targetRole;
+    focusAreasInput.value = state.draft.focusAreas;
+    experienceLevelSelect.value = state.draft.experienceLevel;
+    questionCountInput.value = String(state.draft.questionCount);
+    setMode(state.draft.mode);
+
+    session = state.session;
+    clearChat();
+    if (state.messages.length > 0) {
+      state.messages.forEach((item) => addMessage(item.role, item.content));
+    } else {
+      addMessage("system", WELCOME_MESSAGE);
+    }
+    return true;
+  }
+
+  function setKeyStatus(message, isError) {
+    keyStatus.textContent = message;
+    keyStatus.classList.toggle("error", Boolean(isError));
+  }
+
+  function openKeyModal() {
+    setKeyStatus("", false);
+    if (!keyModal.open) keyModal.showModal();
+    adminKeyInput.focus();
+  }
+
+  function closeKeyModal() {
+    if (keyModal.open) keyModal.close();
+  }
+
+  async function readJson(response) {
+    try {
+      return await response.json();
+    } catch (error) {
+      return null;
+    }
+  }
+
+  /** Loads key/model state from the server. Returns false if it is unreachable. */
+  async function checkApiStatus() {
+    try {
+      const response = await fetch("/api/status");
+      const data = await readJson(response);
+      if (!response.ok || !data) throw new Error("Status unavailable.");
+      modelStatus.textContent = `Model: ${data.model}`;
+      hasKey = Boolean(data.hasKey);
+      canSetKey = Boolean(data.canSetKey);
+      return true;
+    } catch (error) {
+      modelStatus.textContent = "Model: unavailable";
+      return false;
+    }
+  }
+
+  /** Explains a missing key: prompts for it when possible, otherwise says who can fix it. */
+  function promptForKey() {
+    if (canSetKey) {
+      notice = "Add the Gemini API key to start.";
+      openKeyModal();
+    } else {
+      notice =
+        "This server has no Gemini API key. Set GEMINI_API_KEY on the server and restart it.";
+    }
+    render();
+  }
+
+  async function saveApiKey() {
+    const adminKey = adminKeyInput.value.trim();
+    const apiKey = apiKeyInput.value.trim();
+    if (!adminKey || !apiKey) {
+      setKeyStatus("Enter both the admin key and the Gemini API key.", true);
+      (adminKey ? apiKeyInput : adminKeyInput).focus();
+      return;
+    }
+
+    // Field to return to when the server rejects what was typed into it.
+    let rejectedField = null;
+    saveKeyButton.disabled = true;
+    setKeyStatus("Saving key...", false);
+    try {
+      const response = await fetch("/api/key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Key": adminKey },
+        body: JSON.stringify({ apiKey }),
+      });
+
+      if (!response.ok) {
+        const message =
+          response.status === 401
+            ? "The admin key is not correct."
+            : lib.describeFailure(
+                response.status,
+                await readJson(response),
+                Number(response.headers.get("Retry-After"))
+              );
+        setKeyStatus(message, true);
+        if (response.status === 401) rejectedField = adminKeyInput;
+        return;
+      }
+
+      hasKey = true;
+      notice = "";
+      closeKeyModal();
+      render();
+      // The dialog only restores focus when something had it before it opened.
+      if (!document.activeElement || document.activeElement === document.body) {
+        startSessionButton.focus({ preventScroll: true });
+      }
+    } catch (error) {
+      setKeyStatus("Could not reach the server. Try again.", true);
+    } finally {
+      saveKeyButton.disabled = false;
+      if (keyModal.open) {
+        // Disabling the focused Save button drops focus to <body>; put it back.
+        const focusLost = !document.activeElement || document.activeElement === document.body;
+        if (rejectedField) rejectedField.focus();
+        else if (focusLost) saveKeyButton.focus();
+      }
+    }
+  }
+
+  async function callInterviewApi(body, signal) {
+    let response;
+    try {
+      response = await fetch("/api/interview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (error) {
+      throw new Error("Could not reach the server. Check your connection and try again.");
+    }
+
+    const data = await readJson(response);
+    if (!response.ok) {
+      throw new Error(
+        lib.describeFailure(
+          response.status,
+          data,
+          Number(response.headers.get("Retry-After"))
+        )
+      );
+    }
+    if (!data || typeof data.text !== "string" || !data.text.trim()) {
+      throw new Error("The interviewer sent an empty reply. Please try again.");
+    }
+    return data.text.trim();
+  }
+
+  function cancelActiveRequest() {
+    const request = activeRequest;
+    activeRequest = null;
+    if (request) request.abort();
+  }
+
+  /**
+   * Moves focus to the next useful control, unless the user is busy in another
+   * field or already typing the next answer.
+   */
+  function focusNextStep() {
+    const focused = document.activeElement;
+    const movable =
+      !focused ||
+      focused === document.body ||
+      [startSessionButton, sendAnswerButton, retryButton].includes(focused) ||
+      (focused === userAnswerInput && !userAnswerInput.value);
+    if (!movable) return;
+    if (session.pending) retryButton.focus();
+    else if (session.active) userAnswerInput.focus();
+  }
+
+  /** Requests the pending interviewer turn. Late replies of cancelled requests are dropped. */
+  async function requestTurn() {
+    const request = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      request.abort();
+    }, REQUEST_TIMEOUT_MS);
+
+    activeRequest = request;
+    notice = "";
+    render();
+
+    try {
+      const reply = await callInterviewApi(
+        lib.buildInterviewRequest(session),
+        request.signal
+      );
+      if (activeRequest !== request) return;
+      lib.recordReply(session, reply);
+      addMessage("assistant", reply);
+      if (session.outcome === "complete") {
+        addMessage("system", "Session complete. Start a new session to practise again.");
+      }
+    } catch (error) {
+      if (activeRequest !== request) return;
+      addMessage(
+        "system",
+        timedOut ? "The request timed out. Press Retry to try again." : error.message
+      );
+    } finally {
+      clearTimeout(timer);
+      if (activeRequest === request) {
+        activeRequest = null;
+        render();
+        focusNextStep();
+      }
+    }
+  }
+
+  function resetSession() {
+    cancelActiveRequest();
+    session = lib.createSession();
+    notice = "";
+    clearChat();
+    addMessage("system", WELCOME_MESSAGE);
+    userAnswerInput.value = "";
+    updateCounters();
+    render();
+  }
+
+  async function startSession() {
+    if (activeRequest) return;
+    if (!hasKey) {
+      // The first status check may have failed or the key may have been added since.
+      await checkApiStatus();
+      if (!hasKey) {
+        promptForKey();
+        return;
+      }
+    }
+
+    const jobDescription = jobDescriptionInput.value.trim();
+    const tooShort = jobDescription.length < LIMITS.jobDescriptionMin;
+    jobDescriptionInput.setAttribute("aria-invalid", String(tooShort));
+    if (tooShort) {
+      notice = `Please add a fuller job description (at least ${LIMITS.jobDescriptionMin} characters).`;
+      render();
+      jobDescriptionInput.focus();
+      return;
+    }
+
+    questionCountInput.value = String(lib.clampQuestionCount(questionCountInput.value));
+    lib.beginSession(session, {
+      jobDescription,
       resume: resumeInput.value,
-      answerDraft: userAnswerInput.value,
       targetRole: targetRoleInput.value,
       experienceLevel: experienceLevelSelect.value,
       focusAreas: focusAreasInput.value,
       questionCount: questionCountInput.value,
-      mode: session.mode,
-    },
-    session: {
-      active: session.active,
-      asked: session.asked,
-      maxQuestions: session.maxQuestions,
-      mode: session.mode,
-      jobDescription: session.jobDescription,
-      resume: session.resume,
-      targetRole: session.targetRole,
-      experienceLevel: session.experienceLevel,
-      focusAreas: session.focusAreas,
-      history: session.history.slice(-40),
-    },
-    ui: {
-      messages: uiMessages,
-      status: sessionStatus.textContent,
-    },
-  };
+      mode: selectedMode,
+    });
 
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-  } catch (error) {
-    // Ignore storage failures (private mode, quota, etc.).
-  }
-}
-
-function renderMessage(role, content) {
-  const message = document.createElement("div");
-  message.className = `message ${role}`;
-  message.textContent = content;
-  chatLog.appendChild(message);
-  chatLog.scrollTop = chatLog.scrollHeight;
-}
-
-function renderMessages(messages) {
-  chatLog.innerHTML = "";
-  messages.forEach((item) => {
-    renderMessage(item.role, item.content);
-  });
-}
-
-function clearChat() {
-  chatLog.innerHTML = "";
-  uiMessages = [];
-}
-
-function pushUiMessage(role, content) {
-  uiMessages.push({ role, content });
-  if (uiMessages.length > MAX_UI_MESSAGES) {
-    uiMessages = uiMessages.slice(-MAX_UI_MESSAGES);
-  }
-}
-
-function addMessage(role, content, store = true) {
-  renderMessage(role, content);
-  pushUiMessage(role, content);
-
-  if (store && (role === "user" || role === "assistant")) {
-    session.history.push({ role, content });
-  }
-
-  persistState();
-}
-
-function normalizeFocusAreas(value) {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function updateModeButtons(selected) {
-  modeButtons.forEach((button) => {
-    button.classList.toggle("active", button.dataset.mode === selected);
-  });
-}
-
-function restoreState() {
-  let rawState = null;
-  try {
-    rawState = localStorage.getItem(STORAGE_KEY);
-  } catch (error) {
-    return false;
-  }
-
-  const stored = safeParseJSON(rawState);
-  if (!stored) return false;
-
-  const draft = stored.draft || {};
-  jobDescriptionInput.value = draft.jobDescription || "";
-  resumeInput.value = draft.resume || "";
-  userAnswerInput.value = draft.answerDraft || "";
-  targetRoleInput.value = draft.targetRole || "";
-  focusAreasInput.value = draft.focusAreas || "";
-
-  if (draft.experienceLevel) {
-    experienceLevelSelect.value = draft.experienceLevel;
-  }
-  if (draft.questionCount) {
-    questionCountInput.value = draft.questionCount;
-  }
-  if (draft.mode) {
-    session.mode = draft.mode;
-  }
-
-  const storedSession = stored.session || {};
-  session.active = Boolean(storedSession.active);
-  session.asked = Number.isFinite(storedSession.asked) ? storedSession.asked : 0;
-  session.maxQuestions = Number.isFinite(storedSession.maxQuestions)
-    ? storedSession.maxQuestions
-    : Math.max(1, Math.min(10, Number(questionCountInput.value) || 5));
-  session.mode = storedSession.mode || session.mode;
-  session.jobDescription =
-    storedSession.jobDescription || jobDescriptionInput.value.trim();
-  session.resume = storedSession.resume || resumeInput.value.trim();
-  session.targetRole = storedSession.targetRole || targetRoleInput.value.trim();
-  session.experienceLevel =
-    storedSession.experienceLevel || experienceLevelSelect.value;
-  session.focusAreas = Array.isArray(storedSession.focusAreas)
-    ? storedSession.focusAreas
-    : normalizeFocusAreas(focusAreasInput.value);
-  session.history = Array.isArray(storedSession.history)
-    ? storedSession.history
-    : [];
-
-  updateModeButtons(session.mode);
-
-  uiMessages = Array.isArray(stored.ui?.messages) ? stored.ui.messages : [];
-  if (uiMessages.length > 0) {
-    renderMessages(uiMessages);
-  } else {
     clearChat();
-    renderMessage("system", "Add your job description to begin.");
-    pushUiMessage("system", "Add your job description to begin.");
+    addMessage("system", "Session started. The interviewer is preparing.");
+    await requestTurn();
   }
 
-  if (stored.ui?.status) {
-    sessionStatus.textContent = stored.ui.status;
-  } else if (session.active) {
-    if (session.asked >= session.maxQuestions) {
-      sessionStatus.textContent = "Last question asked. Answer it for wrap-up.";
-    } else if (session.asked > 0) {
-      sessionStatus.textContent = `Question ${session.asked} of ${session.maxQuestions}.`;
+  async function sendAnswer() {
+    if (activeRequest) return;
+    const answer = userAnswerInput.value.trim();
+    if (!answer || !lib.recordAnswer(session, answer)) return;
+
+    addMessage("user", answer);
+    userAnswerInput.value = "";
+    updateCounters();
+    await requestTurn();
+  }
+
+  async function retryRequest() {
+    if (activeRequest || !session.active || !session.pending) return;
+    await requestTurn();
+  }
+
+  function endSession() {
+    if (!session.active) return;
+    cancelActiveRequest();
+    lib.endSession(session);
+    notice = "";
+    addMessage("system", "Session ended. You can start a new one.");
+    render();
+    // End is disabled now, which would drop keyboard focus to <body>. Do not
+    // scroll: on small screens Start is far above the chat the user is reading.
+    startSessionButton.focus({ preventScroll: true });
+  }
+
+  function onModeKeydown(event) {
+    const current = modeButtons.indexOf(event.target);
+    if (current === -1) return;
+    const last = modeButtons.length - 1;
+    let next;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      next = current === last ? 0 : current + 1;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      next = current === 0 ? last : current - 1;
+    } else if (event.key === "Home") {
+      next = 0;
+    } else if (event.key === "End") {
+      next = last;
     } else {
-      sessionStatus.textContent = "Session ready. Answer the first question.";
+      return;
     }
-  } else {
-    sessionStatus.textContent = "Waiting for setup.";
-  }
-
-  setBusy(false);
-  persistState();
-  return true;
-}
-
-async function checkApiStatus() {
-  try {
-    const response = await fetch("/api/status");
-    const data = await response.json();
-    modelStatus.textContent = `Model: ${data.model}`;
-    hasKey = Boolean(data.hasKey);
-    if (!data.hasKey) {
-      openKeyModal();
-    }
-  } catch (error) {
-    modelStatus.textContent = "Model: unavailable";
-  }
-}
-
-function openKeyModal() {
-  keyModal.classList.add("open");
-  keyModal.setAttribute("aria-hidden", "false");
-  apiKeyInput.focus();
-}
-
-function closeKeyModal() {
-  keyModal.classList.remove("open");
-  keyModal.setAttribute("aria-hidden", "true");
-  apiKeyInput.value = "";
-}
-
-async function saveApiKey() {
-  const apiKey = apiKeyInput.value.trim();
-  if (!apiKey) {
-    setKeyStatus("Enter a valid API key.", true);
-    return;
-  }
-
-  setKeyStatus("Saving key...");
-  try {
-    const response = await fetch("/api/key", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ apiKey }),
-    });
-
-    if (!response.ok) {
-      const data = await response.json();
-      throw new Error(data.error || "Failed to save key.");
-    }
-
-    setKeyStatus("Key saved.");
-    hasKey = true;
-    closeKeyModal();
-  } catch (error) {
-    setKeyStatus(error.message, true);
-  }
-}
-
-async function callInterviewApi(directive, questionsRemaining) {
-  const response = await fetch("/api/interview", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      jobDescription: session.jobDescription,
-      resume: session.resume,
-      mode: session.mode,
-      focusAreas: session.focusAreas,
-      experienceLevel: session.experienceLevel,
-      targetRole: session.targetRole,
-      questionsRemaining,
-      history: session.history,
-      directive,
-    }),
-  });
-
-  if (!response.ok) {
-    const data = await response.json();
-    throw new Error(data.error || "Interview request failed.");
-  }
-
-  const data = await response.json();
-  return data.text || "";
-}
-
-async function askAssistant({ directive, countQuestion }) {
-  setBusy(true);
-  try {
-    const remaining = session.maxQuestions - session.asked;
-    const text = await callInterviewApi(directive, remaining);
-    if (countQuestion) {
-      session.asked += 1;
-    }
-    addMessage("assistant", text, true);
-
-    if (session.asked >= session.maxQuestions) {
-      setStatus("Last question asked. Answer it for wrap-up.");
-    } else {
-      setStatus(`Question ${session.asked} of ${session.maxQuestions}.`);
-    }
-  } catch (error) {
-    addMessage("system", error.message, false);
-    setStatus("Error talking to Gemini.");
-  } finally {
-    setBusy(false);
-  }
-}
-
-function resetSession() {
-  session.active = false;
-  session.asked = 0;
-  session.history = [];
-  clearChat();
-  addMessage("system", "Add your job description to begin.", false);
-  setStatus("Waiting for setup.");
-  userAnswerInput.value = "";
-  setBusy(false);
-}
-
-async function startSession() {
-  if (!hasKey) {
-    setStatus("Add your Gemini API key to start.");
-    openKeyModal();
-    return;
-  }
-  const jobDescription = jobDescriptionInput.value.trim();
-  if (jobDescription.length < 40) {
-    setStatus("Please add a fuller job description.");
-    return;
-  }
-
-  session.active = true;
-  session.asked = 0;
-  session.history = [];
-  session.jobDescription = jobDescription;
-  session.resume = resumeInput.value.trim();
-  session.targetRole = targetRoleInput.value.trim();
-  session.experienceLevel = experienceLevelSelect.value;
-  session.focusAreas = normalizeFocusAreas(focusAreasInput.value);
-  session.maxQuestions = Math.max(
-    1,
-    Math.min(10, Number(questionCountInput.value) || 5)
-  );
-
-  clearChat();
-  addMessage("system", "Session started. The interviewer is preparing.", false);
-  setStatus("Starting session...");
-
-  await askAssistant({
-    directive:
-      "Start the interview with the first question. Keep it concise and role-specific.",
-    countQuestion: true,
-  });
-}
-
-async function sendAnswer() {
-  if (!session.active || busy) return;
-
-  const answer = userAnswerInput.value.trim();
-  if (!answer) return;
-
-  addMessage("user", answer, true);
-  userAnswerInput.value = "";
-  persistState();
-
-  const remaining = session.maxQuestions - session.asked;
-  if (remaining <= 0) {
-    await askAssistant({
-      directive:
-        "Provide a concise wrap-up with strengths, risks, and one next step. Do not ask a new question.",
-      countQuestion: false,
-    });
-    return;
-  }
-
-  await askAssistant({
-    directive:
-      "Give brief feedback and ask the next question. Keep it concise.",
-    countQuestion: true,
-  });
-}
-
-function endSession() {
-  session.active = false;
-  setStatus("Session ended.");
-  addMessage("system", "Session ended. You can start a new one.", false);
-  setBusy(false);
-}
-
-modeButtons.forEach((button) => {
-  button.addEventListener("click", () => {
-    session.mode = button.dataset.mode;
-    updateModeButtons(session.mode);
+    event.preventDefault();
+    setMode(modeButtons[next].dataset.mode);
+    modeButtons[next].focus();
     persistState();
-  });
-});
-
-startSessionButton.addEventListener("click", startSession);
-resetSessionButton.addEventListener("click", resetSession);
-sendAnswerButton.addEventListener("click", sendAnswer);
-endSessionButton.addEventListener("click", endSession);
-
-[jobDescriptionInput, resumeInput, targetRoleInput, focusAreasInput, questionCountInput, userAnswerInput].forEach(
-  (input) => {
-    input.addEventListener("input", persistState);
   }
-);
-experienceLevelSelect.addEventListener("change", persistState);
 
-userAnswerInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
+  function onAnswerKeydown(event) {
+    // Enter during IME composition confirms the composed text; it must not send.
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) {
+      return;
+    }
     event.preventDefault();
     sendAnswer();
   }
-});
 
-saveKeyButton.addEventListener("click", saveApiKey);
+  function bindEvents() {
+    modeButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        setMode(button.dataset.mode);
+        persistState();
+      });
+      button.addEventListener("keydown", onModeKeydown);
+    });
 
-window.addEventListener("load", () => {
-  const restored = restoreState();
-  if (!restored) {
-    updateModeButtons(session.mode);
-    resetSession();
+    startSessionButton.addEventListener("click", startSession);
+    resetSessionButton.addEventListener("click", resetSession);
+    sendAnswerButton.addEventListener("click", sendAnswer);
+    retryButton.addEventListener("click", retryRequest);
+    endSessionButton.addEventListener("click", endSession);
+
+    [
+      jobDescriptionInput,
+      resumeInput,
+      targetRoleInput,
+      focusAreasInput,
+      questionCountInput,
+      userAnswerInput,
+    ].forEach((input) => {
+      input.addEventListener("input", () => {
+        updateCounters();
+        persistState();
+      });
+    });
+    experienceLevelSelect.addEventListener("change", persistState);
+    questionCountInput.addEventListener("change", () => {
+      questionCountInput.value = String(lib.clampQuestionCount(questionCountInput.value));
+      persistState();
+    });
+    userAnswerInput.addEventListener("keydown", onAnswerKeydown);
+
+    keyForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      saveApiKey();
+    });
+    cancelKeyButton.addEventListener("click", closeKeyModal);
+    // Fires for Save, "Not now" and Escape alike: never keep secrets in the form.
+    keyModal.addEventListener("close", () => {
+      adminKeyInput.value = "";
+      apiKeyInput.value = "";
+      setKeyStatus("", false);
+    });
   }
-  checkApiStatus();
 
-  const revealItems = Array.from(document.querySelectorAll("[data-reveal]"));
-  revealItems.forEach((item, index) => {
-    setTimeout(() => item.classList.add("is-visible"), 150 * index);
-  });
-});
+  async function init() {
+    document.documentElement.classList.add("js");
+    bindEvents();
+
+    if (!restoreState()) {
+      setMode(selectedMode);
+      clearChat();
+      addMessage("system", WELCOME_MESSAGE);
+    }
+    updateCounters();
+    render();
+
+    Array.from(document.querySelectorAll("[data-reveal]")).forEach((item, index) => {
+      setTimeout(() => item.classList.add("is-visible"), 150 * index);
+    });
+
+    if ((await checkApiStatus()) && !hasKey) promptForKey();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();
